@@ -277,3 +277,33 @@ func TestPutResetsOrphanedDetectors(t *testing.T) {
 		t.Fatalf("orphaned detector should reset to initial, got %v", st)
 	}
 }
+
+func TestNonASCIIFieldNames(t *testing.T) {
+	e, err := Compile(`température > 30 && état.été == "sí"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{"température": 31.0, "état": map[string]any{"été": "sí"}}
+	if e.Eval(in) != true {
+		t.Fatal("non-ASCII fields did not match")
+	}
+}
+
+// The parser and Eval recurse, so nesting is bounded rather than left to the
+// size of the request.
+func TestDeepNestingIsRejected(t *testing.T) {
+	_, ts := newTestServer(t, Config{})
+	n := 500_000
+	for _, cond := range []string{strings.Repeat("(", n) + "a" + strings.Repeat(")", n), strings.Repeat("!", 2*n) + "a"} {
+		body := `{"name":"m","input":"i","states":[{"name":"s","transitions":[{"condition":"` + cond + `","next_state":"s"}]}]}`
+		if len(body) > 1<<20 {
+			t.Fatalf("test body is over the request limit: %d", len(body))
+		}
+		if code, _ := do(t, "POST", ts.URL+"/detector-models", body); code != 400 {
+			t.Fatalf("deeply nested condition: %d, want 400", code)
+		}
+	}
+	if _, err := Compile(strings.Repeat("(", 50) + "a" + strings.Repeat(")", 50)); err != nil {
+		t.Fatalf("reasonable nesting rejected: %v", err)
+	}
+}

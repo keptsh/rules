@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // A small expression language for transition conditions:
@@ -86,11 +87,14 @@ func lex(src string) ([]token, error) {
 			}
 			toks = append(toks, token{kind: tNum, num: n, text: src[i:j], pos: i})
 			i = j
-		case c == '_' || c == '$' || unicode.IsLetter(rune(c)):
-			j := i + 1
-			for j < len(src) && (src[j] == '_' || src[j] == '$' || src[j] == '.' || src[j] == '-' ||
-				unicode.IsLetter(rune(src[j])) || unicode.IsDigit(rune(src[j]))) {
-				j++
+		case c == '_' || c == '$' || unicode.IsLetter(runeAt(src, i)):
+			j := i
+			for j < len(src) {
+				r, size := utf8.DecodeRuneInString(src[j:])
+				if !strings.ContainsRune("_$.-", r) && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) {
+					break
+				}
+				j += size
 			}
 			toks = append(toks, token{kind: tIdent, text: src[i:j], pos: i})
 			i = j
@@ -110,10 +114,15 @@ func lex(src string) ([]token, error) {
 				i++
 				continue
 			}
-			return nil, fmt.Errorf("unexpected %q at %d", c, i)
+			return nil, fmt.Errorf("unexpected %q at %d", runeAt(src, i), i)
 		}
 	}
 	return append(toks, token{kind: tEOF, pos: len(src)}), nil
+}
+
+func runeAt(s string, i int) rune {
+	r, _ := utf8.DecodeRuneInString(s[i:])
+	return r
 }
 
 // prevIsOperandBoundary reports whether a '-' here starts a negative number
@@ -126,9 +135,13 @@ func prevIsOperandBoundary(toks []token) bool {
 	return k == tOp || k == tLParen
 }
 
+// maxDepth bounds nested parentheses and "!", which the parser and Eval recurse on.
+const maxDepth = 200
+
 type parser struct {
-	toks []token
-	i    int
+	toks  []token
+	i     int
+	depth int
 }
 
 // Compile parses a condition expression.
@@ -209,6 +222,10 @@ func (p *parser) cmp() (Expr, error) {
 }
 
 func (p *parser) unary() (Expr, error) {
+	if p.depth++; p.depth > maxDepth {
+		return nil, fmt.Errorf("expression is nested more than %d levels deep", maxDepth)
+	}
+	defer func() { p.depth-- }()
 	if t := p.peek(); t.kind == tOp && t.text == "!" {
 		p.next()
 		e, err := p.unary()
